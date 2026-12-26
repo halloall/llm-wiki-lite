@@ -15,43 +15,47 @@ jobs:
   build:
     if: github.ref_name == github.event.repository.default_branch
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
       pages: read
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.ref_name }} # latest commit, even if this run was queued
           fetch-depth: 0 # page dates come from git history
 
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
 
-      - name: Convert new documents in raw/ to text
+      - name: Convert documents, update the index and to-do list
+        env:
+          BRANCH: ${{ github.ref_name }}
         run: |
-          if python .github/builder/wiki.py needs-convert; then
-            pip install -q "markitdown[pdf,docx,pptx,xlsx,xls]==0.1.10"
-            python .github/builder/wiki.py convert
-          fi
-
-      - name: Update wiki/index.md and wiki/todo.md
-        run: |
-          python .github/builder/wiki.py index
-          cat wiki/todo.md >> "$GITHUB_STEP_SUMMARY"
-          git add raw wiki/index.md wiki/todo.md
-          if ! git diff --cached --quiet; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          pushed=
+          for try in 1 2 3; do
+            # Always start from the newest commit, so the index matches the pages it is pushed with.
+            git fetch -q origin "$BRANCH"
+            git reset -q --hard FETCH_HEAD
+            if python .github/builder/wiki.py needs-convert; then
+              pip install -q "markitdown[pdf,docx,pptx,xlsx,xls]==0.1.10"
+              python .github/builder/wiki.py convert
+            fi
+            python .github/builder/wiki.py index
+            git add raw wiki/index.md wiki/todo.md
+            if git diff --cached --quiet; then pushed=1; break; fi
             git commit -qm "Update index and to-do list"
-            for try in 1 2 3; do
-              git pull -q --rebase -X theirs && git push -q && exit 0
-              sleep 3
-            done
-            exit 1
-          fi
+            if git push -q origin "HEAD:$BRANCH"; then pushed=1; break; fi
+            sleep 3 # someone else pushed first: try again with their commit
+          done
+          cat wiki/todo.md >> "$GITHUB_STEP_SUMMARY"
+          python .github/builder/wiki.py check > /dev/null || echo "::warning::The wiki has problems to fix. See wiki/todo.md."
+          [ -n "$pushed" ]
 
       - name: Build website
         run: |
@@ -69,13 +73,14 @@ jobs:
             echo "::notice::Website not published. Turn it on in Settings > Pages > Source: GitHub Actions, then run this workflow again."
           fi
 
-      - uses: actions/upload-pages-artifact@v5
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
         if: steps.pages.outputs.enabled == 'true'
 
   publish:
     needs: build
     if: needs.build.outputs.pages == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       pages: write
       id-token: write
@@ -84,4 +89,4 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - id: deploy
-        uses: actions/deploy-pages@v5
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

@@ -53,8 +53,9 @@ AFFINITY = {
 }
 
 WIKILINK = re.compile(r"\[\[([^\[\]|\\\n]+?)(?:\\?\|([^\[\]\n]+?))?\]\]")  # \| is needed in tables
-MDLINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(<?([^)\s>]+\.md)(?:#[^)\s>]*)?>?\)")
-FILELINK = re.compile(r"\]\(<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")
+FILELINK = re.compile(  # [text](path "title"), ![alt](path) and [ref]: path
+    r"\]\((?:<([^>\n]+)>|((?:[^()\s]|\([^()\s]*\))+))(?:\s+[\"'(][^\n]*?)?\s*\)"
+    r"|^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*(?:<([^>\n]+)>|(\S+))", re.M)
 CODE = re.compile(
     r"^[ \t>]*(?:[-*+] +|\d+[.)] +)?(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)"  # fenced block
     r"|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\2(?!`)",  # inline code
@@ -141,15 +142,38 @@ def parse_frontmatter(text):
     return {k: parse_value(v) if isinstance(v, str) else v for k, v in meta.items()}, text[m.end():]
 
 
+def is_linked(path):
+    """True if the path, or a folder on the way to it from the repo root, is a symlink."""
+    return any(p.is_symlink() for p in (path, *path.parents) if p != ROOT and ROOT in p.parents)
+
+
+def symlinks():
+    """Symlinks in raw/ and wiki/. They could expose or overwrite files outside, so none are followed."""
+    found = [p for root in (RAW, WIKI) for p in (root, *root.rglob("*")) if p.is_symlink()]
+    return sorted(p.relative_to(ROOT).as_posix() for p in found)
+
+
+def real_files(root):
+    """Regular files below root, without hidden files and anything reached through a symlink."""
+    return sorted(
+        p for p in root.rglob("*")
+        if p.is_file() and not is_linked(p)
+        and not any(part.startswith(".") for part in p.relative_to(root).parts)
+    )
+
+
+def write_file(path, text):
+    if is_linked(path):
+        sys.exit(f"Refusing to write through a symlink: {path.relative_to(ROOT)}")
+    path.write_text(text, "utf-8")
+
+
 def raw_files():
     """Source documents, as paths inside raw/. Skips text versions and raw/assets/."""
-    if not RAW.is_dir():
-        return []
-    files = {p.relative_to(RAW).as_posix() for p in RAW.rglob("*") if p.is_file()}
+    files = {p.relative_to(RAW).as_posix() for p in real_files(RAW)}
     return sorted(
         f for f in files
-        if not any(part.startswith(".") for part in f.split("/"))
-        and not f.startswith("assets/")
+        if not f.startswith("assets/")
         and f != "README.md"
         and not (f.endswith(".md") and f[:-3] in files)
     )
@@ -168,7 +192,7 @@ def link_key(target):
 class Wiki:
     def __init__(self):
         self.pages, self.special = {}, {}
-        for path in sorted(WIKI.rglob("*.md")):
+        for path in (p for p in real_files(WIKI) if p.suffix == ".md"):
             pid = path.relative_to(WIKI).as_posix()[:-3]
             meta, body = parse_frontmatter(path.read_text("utf-8", errors="replace"))
             body = CODE_OR_COMMENT.sub(lambda m: "" if m[0].startswith("<!--") else m[0], body)
@@ -187,6 +211,19 @@ class Wiki:
         """Page id for a [[wikilink]] target, or None."""
         key = link_key(target)
         return self.lookup.get(key) or self.lookup.get(key.rsplit("/", 1)[-1])
+
+    def resolve_path(self, page, href):
+        """What a relative Markdown link points to: (repo path, page id or None, exists).
+
+        Unlike a [[wikilink]], a path must be exactly right, because GitHub follows it literally.
+        """
+        full = os.path.normpath(os.path.join("wiki", os.path.dirname(page), unquote(href.split("#")[0])))
+        full = full.replace("\\", "/")
+        if full.startswith("wiki/") and full.endswith(".md"):
+            pid = full[5:-3]
+            return full, pid, pid in self.pages or pid in STRUCTURAL
+        inside = not full.startswith(("../", "/")) and full != ".."
+        return full, None, inside and (ROOT / full).exists() and not is_linked(ROOT / full)
 
     def _build_lookup(self):
         self.lookup, by_slug = {}, defaultdict(list)
@@ -209,10 +246,9 @@ class Wiki:
                 continue
             body = CODE.sub("", p.body)
             targets = {m[1] for m in WIKILINK.finditer(body)}
-            targets |= {t for t in MDLINK.findall(body) if "://" not in t and "raw/" not in t}
             targets |= {t.strip("[] ").split("|")[0] for t in as_list(p.meta.get("related"))}
             for target in targets:
-                if link_key(target).startswith("../raw/") or not link_key(target):
+                if not link_key(target):
                     continue
                 found = self.resolve(target)
                 if not found:
@@ -220,12 +256,15 @@ class Wiki:
                 elif found != p.id and found in self.pages:
                     p.links.add(found)
                     self.inbound[found].add(p.id)
-            folder = (WIKI / p.id).parent
-            for target in FILELINK.findall(body):
-                path = unquote(target.split("#")[0])
-                if path and not re.match(r"[a-z][a-z0-9+.-]*:|//", path, re.I) \
-                        and not (path.endswith(".md") and "raw/" not in path) and not (folder / path).exists():
-                    self.lost_files.append((p.id, target))
+            for href in ("".join(groups) for groups in FILELINK.findall(body)):
+                if re.match(r"[a-z][a-z0-9+.-]*:|//|#", href, re.I):
+                    continue
+                full, pid, exists = self.resolve_path(p.id, href)
+                if not exists:
+                    self.lost_files.append((p.id, href))
+                elif pid in self.pages and pid != p.id:
+                    p.links.add(pid)
+                    self.inbound[pid].add(p.id)
         self.near = {pid: set() for pid in self.pages}
         for p in self.pages.values():
             for q in p.links:
@@ -393,7 +432,12 @@ def render_todo(w):
     for pid, source in w.lost_sources:
         lost[source].add(pid)
     fix += [f"- `{source}` is not in `raw/`, but is cited by {some(ids)}." for source, ids in sorted(lost.items())]
-    fix += [f"- {link(pid)} links to the file `{f}`, which does not exist." for pid, f in w.lost_files]
+    for pid, href in w.lost_files:
+        near = w.resolve(href) if href.split("#")[0].endswith(".md") else None
+        right = os.path.relpath(near, os.path.dirname(pid) or ".").replace("\\", "/") if near else ""
+        fix.append(f"- {link(pid)} links to the file `{href}`, which does not exist."
+                   + (f" Did you mean `{right}.md`?" if near else ""))
+    fix += [f"- `{path}` is a symlink. Replace it with the file itself, or delete it." for path in symlinks()]
     unquoted_colon = [p.id for p in w.pages.values() if p.meta.get("_needs_quotes")]
     if unquoted_colon:
         fix.append(f"- Put quotes around header values that contain a colon or #: {some(unquoted_colon)}.")
@@ -507,9 +551,19 @@ def make_renderer(w):
         return f'<a href="{env["up"]}{site_url(page)}{"#" + quote(anchor) if anchor else ""}">{text}</a>'
 
     def render_link(self, tokens, i, options, env):
-        href = tokens[i].attrs.get("href", "")
+        attrs = tokens[i].attrs
+        href = attrs.get("href", "")
         if not re.match(r"[a-z][a-z0-9+.-]*:|#|//", href, re.I):
-            tokens[i].attrs["href"] = local_url(w, href, env)
+            full, pid, exists = w.resolve_path(env["page"], href)
+            tail = "#" + href.split("#", 1)[1] if "#" in href else ""
+            if not exists:
+                del attrs["href"]
+                attrs.update({"class": "missing", "title": "This link is broken"})
+            elif pid:
+                page = w.pages.get(pid) or w.special.get(pid)
+                attrs["href"] = env["up"] + (site_url(page) if page else f"{pid}.html") + tail
+            elif not full.startswith("wiki/"):
+                attrs["href"] = REPO_URL + quote(full) + tail
         return self.renderToken(tokens, i, options, env)
 
     plain_fence = md.renderer.rules["fence"]
@@ -539,28 +593,15 @@ def site_url(page):
     return f"{page.id}.html" if page.id in STRUCTURAL else page.url
 
 
-def local_url(w, href, env):
-    """Rewrite a relative link: wiki pages to .html, anything outside wiki/ to GitHub."""
-    path, _, anchor = href.partition("#")
-    full = os.path.normpath(os.path.join("wiki", env["dir"], unquote(path))).replace("\\", "/")
-    tail = f"#{anchor}" if anchor else ""
-    if full.startswith("wiki/") and full.endswith(".md"):
-        pid = full[5:-3]
-        pid = pid if pid in w.pages or pid in w.special else w.resolve(pid)
-        page = w.pages.get(pid) or w.special.get(pid)
-        return env["up"] + site_url(page) + tail if page else href
-    if full.startswith("wiki/"):
-        return href
-    return REPO_URL + quote(full) + tail
-
-
 def build_site(w):
+    if unsafe := symlinks():
+        sys.exit("Refusing to build the website. Remove these symlinks first: " + ", ".join(unsafe))
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir()
     for name in ("style.css", "app.js", "graph.js"):
         shutil.copy(HERE / name, OUT / name)
-    for f in WIKI.rglob("*"):  # images and other attachments
-        if f.is_file() and f.suffix != ".md" and not f.name.startswith("."):
+    for f in real_files(WIKI):  # images and other attachments
+        if f.suffix != ".md":
             (OUT / f.relative_to(WIKI)).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(f, OUT / f.relative_to(WIKI))
 
@@ -572,8 +613,7 @@ def build_site(w):
 
     def body_html(page, up):
         body = re.sub(r"\A\s*#\s+[^\n]*\n?", "", page.body)  # the title is shown already
-        folder = page.id.rsplit("/", 1)[0] if "/" in page.id else ""
-        return md.render(body, {"up": up, "dir": folder})
+        return md.render(body, {"up": up, "page": page.id})
 
     def write(url, title, main, aside="", here=""):
         path = OUT / unquote(url)
@@ -662,7 +702,8 @@ def build_site(w):
 # ---------------------------------------------------------------- commands
 
 def unconverted():
-    return [f for f in raw_files() if Path(f).suffix.lower() in CONVERTIBLE and not text_version(f).exists()]
+    return [f for f in raw_files() if Path(f).suffix.lower() in CONVERTIBLE
+            and not text_version(f).exists() and not text_version(f).is_symlink()]
 
 
 def pdf_text(path):
@@ -687,8 +728,8 @@ def convert():
             print(f"::warning::Could not convert raw/{f}: {type(e).__name__}")
             text = ""
         # The placeholder also stops a failing file from being retried on every push.
-        text_version(f).write_text(
-            (text or "No text could be extracted (it may be a scan). Read the original file instead.") + "\n", "utf-8")
+        write_file(text_version(f),
+                   (text or "No text could be extracted (it may be a scan). Read the original file instead.") + "\n")
         print(f"raw/{f} -> raw/{f}.md")
 
 
@@ -705,8 +746,8 @@ def main():
         sys.exit("\n## Fix\n" in todo)
     elif command == "index":
         w = Wiki()
-        (WIKI / "index.md").write_text(render_index(w), "utf-8")
-        (WIKI / "todo.md").write_text(render_todo(w), "utf-8")
+        write_file(WIKI / "index.md", render_index(w))
+        write_file(WIKI / "todo.md", render_todo(w))
     elif command == "site":
         build_site(Wiki())
     else:
