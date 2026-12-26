@@ -2,10 +2,6 @@
 
 # To do
 
-## Sources to ingest
-
-- [raw/test-plan.docx](../raw/test-plan.docx) ([text version](../raw/test-plan.docx.md))
-
 ## Ideas (optional)
 
 - Closely related but not linked: [Ingest](concepts/ingest.md) and [When is an index not enough?](queries/when-is-an-index-not-enough.md).
