@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """LLM Wiki Lite builder. Runs in GitHub Actions; see .github/workflows/wiki.yml.
 
-  wiki.py check           print the to-do list for the files as they are now; changes nothing
+  wiki.py check           print the to-do list for the files as they are now; exit 1 if there is something to fix
   wiki.py needs-convert   exit 0 if raw/ has documents without a text version
   wiki.py convert         write a text version next to each document (needs markitdown)
   wiki.py index           write wiki/index.md and wiki/todo.md (standard library only)
@@ -167,7 +167,7 @@ def link_key(target):
 
 class Wiki:
     def __init__(self):
-        self.pages, self.special, self.problems = {}, {}, []
+        self.pages, self.special = {}, {}
         for path in sorted(WIKI.rglob("*.md")):
             pid = path.relative_to(WIKI).as_posix()[:-3]
             meta, body = parse_frontmatter(path.read_text("utf-8", errors="replace"))
@@ -276,15 +276,15 @@ class Wiki:
             for pair in pairs(near):
                 common[pair] += weight
         self.edges = sorted({tuple(sorted((p.id, q))) for p in self.pages.values() for q in p.links})
-        self.score = {}
+        self.score, self.closeness = {}, {}  # closeness leaves out shared sources
         for a, b in {*shared, *common, *self.edges}:
             pa, pb = self.pages[a], self.pages[b]
-            self.score[a, b] = (
+            self.closeness[a, b] = (
                 W_LINK * ((b in pa.links) + (a in pb.links))
-                + W_SOURCE * shared[a, b]
                 + W_NEIGHBOR * common[a, b]
                 + AFFINITY.get(pa.folder, {}).get(pb.folder, 0.5)
             )
+            self.score[a, b] = self.closeness[a, b] + W_SOURCE * shared[a, b]
         self.related = defaultdict(list)
         for (a, b), s in self.score.items():
             self.related[a].append((-s, b))
@@ -411,9 +411,9 @@ def render_todo(w):
 
     ideas = []
     linked = set(w.edges)
-    apart = sorted((-s, a, b) for (a, b), s in w.score.items() if (a, b) not in linked and s >= 8
+    apart = sorted((-s, a, b) for (a, b), s in w.closeness.items() if (a, b) not in linked and s >= 4.5
                    and "sources" not in (w.pages[a].folder, w.pages[b].folder))
-    ideas += [f"- Closely related but not linked: {link(a)} and {link(b)}." for _, a, b in apart[:5]]
+    ideas += [f"- Closely related but not linked: {link(a)} and {link(b)}." for _, a, b in apart[:3]]
     for c in w.clusters:
         if len(c["top"]) >= 4 and c["mean_degree"] < 2:
             ideas.append(f"- Loosely connected group, may need more links or sources: {some(c['top'], 4)}.")
@@ -700,7 +700,9 @@ def main():
     elif command == "convert":
         convert()
     elif command == "check":
-        print(render_todo(Wiki()).replace(GENERATED, ""))
+        todo = render_todo(Wiki()).replace(GENERATED, "")
+        print(todo)
+        sys.exit("\n## Fix\n" in todo)
     elif command == "index":
         w = Wiki()
         (WIKI / "index.md").write_text(render_index(w), "utf-8")

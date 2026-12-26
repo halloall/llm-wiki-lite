@@ -28,7 +28,7 @@ If it can't turn on the website for you, choose **Settings > Pages > Source: Git
 - **Set rules:** "Always write short pages." Your agent keeps your rules in `purpose.md`.
 - **Update:** "Replace `.github/` and `AGENTS.md` with the latest from github.com/halloall/llm-wiki-lite."
 
-If your agent opens a pull request, merge it. The index and website update after the merge.
+If your agent opens a pull request, merge it. The index, and the website if you have one, update after the merge.
 
 ## How it works
 

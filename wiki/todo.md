@@ -2,6 +2,4 @@
 
 # To do
 
-## Ideas (optional)
-
-- Closely related but not linked: [Ingest](concepts/ingest.md) and [When is an index not enough?](queries/when-is-an-index-not-enough.md).
+Nothing to do.
