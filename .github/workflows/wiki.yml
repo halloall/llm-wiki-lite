@@ -1,0 +1,87 @@
+name: Wiki
+
+on:
+  push:
+  workflow_dispatch:
+
+concurrency:
+  group: wiki
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pages: read
+    outputs:
+      pages: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.ref_name }} # latest commit, even if this run was queued
+          fetch-depth: 0 # page dates come from git history
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Convert new documents in raw/ to text
+        run: |
+          if python .github/builder/wiki.py needs-convert; then
+            pip install -q "markitdown[pdf,docx,pptx,xlsx,xls]==0.1.10"
+            python .github/builder/wiki.py convert
+          fi
+
+      - name: Update wiki/index.md and wiki/todo.md
+        run: |
+          python .github/builder/wiki.py index
+          cat wiki/todo.md >> "$GITHUB_STEP_SUMMARY"
+          git add raw wiki/index.md wiki/todo.md
+          if ! git diff --cached --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qm "Update index and to-do list"
+            for try in 1 2 3; do
+              git pull -q --rebase -X theirs && git push -q && exit 0
+              sleep 3
+            done
+            exit 1
+          fi
+
+      - name: Build website
+        run: |
+          pip install -q markdown-it-py==4.4.0 mdit-py-plugins==0.8.0
+          python .github/builder/wiki.py site
+
+      - name: Check whether GitHub Pages is on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null)" = workflow ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Website not published. Turn it on in Settings > Pages > Source: GitHub Actions, then run this workflow again."
+          fi
+
+      - uses: actions/upload-pages-artifact@v5
+        if: steps.pages.outputs.enabled == 'true'
+
+  publish:
+    needs: build
+    if: needs.build.outputs.pages == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v5
