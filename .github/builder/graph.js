@@ -249,6 +249,7 @@
     drag.at = at;
     if (drag.node) {
       drag.node.x += dx / view.k; drag.node.y += dy / view.k;
+      if (still) return draw(); // reduced motion: move only the dragged page
       heat = Math.max(heat, 0.15);
       run();
     } else { view.x += dx; view.y += dy; draw(); }

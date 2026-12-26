@@ -20,7 +20,7 @@ There is nothing to install or run. Always `git pull` before you start and befor
 Do this only if `purpose.md` says "Not set up yet".
 
 1. Ask the user what the wiki is for and which language to write it in. Rewrite `purpose.md` with the answer.
-2. Delete the example: `raw/example-*` and every folder inside `wiki/`. Reset `overview.md` and `log.md` to a title and one line.
+2. Delete the example: `raw/example-*` and every folder inside `wiki/`. Reset `overview.md` and `log.md` to a title and one line. In `README.md`, replace everything above `## Use` with the wiki's name and one line about it.
 3. Turn on the website: `gh api -X POST repos/OWNER/REPO/pages -f build_type=workflow`. If you can't, ask the user to choose Settings > Pages > Source: GitHub Actions. **The website is public, even if the repo is private.** If the repo is private, ask first.
 4. Commit and push. Then ask for the first source.
 

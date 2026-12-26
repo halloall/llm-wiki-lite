@@ -19,6 +19,7 @@ import re
 import shutil
 import subprocess
 import sys
+import unicodedata
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -52,7 +53,12 @@ AFFINITY = {
 
 WIKILINK = re.compile(r"\[\[([^\[\]|\\\n]+?)(?:\\?\|([^\[\]\n]+?))?\]\]")  # \| is needed in tables
 MDLINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(<?([^)\s>]+\.md)(?:#[^)\s>]*)?>?\)")
-CODE = re.compile(r"^(```|~~~).*?^\1[^\n]*$|`[^`\n]+`", re.S | re.M)
+CODE = re.compile(
+    r"^[ \t>]*(?:[-*+] +|\d+[.)] +)?(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)"  # fenced block
+    r"|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\2(?!`)",  # inline code
+    re.S | re.M)
+CODE_OR_COMMENT = re.compile(CODE.pattern + r"|<!--.*?-->", re.S | re.M)
+SAFE_TAG = re.compile(r"</?(?:br|sub|sup|kbd|mark)\s*/?>", re.I)
 
 
 # ---------------------------------------------------------------- reading
@@ -94,7 +100,17 @@ def as_list(value):
 
 def unquoted(s):
     s = s.strip()
-    return s[1:-1] if len(s) > 1 and s[0] == s[-1] and s[0] in "\"'" else s
+    if len(s) < 2 or s[0] != s[-1] or s[0] not in "\"'":
+        return s
+    return s[1:-1].replace("''", "'") if s[0] == "'" else re.sub(r'\\(["\\])', r"\1", s[1:-1])
+
+
+def parse_value(s):
+    """A plain, quoted or [inline, list] value."""
+    if s.startswith("[") and s.endswith("]") and not s.startswith("[["):
+        items = re.findall(r"\s*(\"(?:\\.|[^\"\\])*\"|'(?:''|[^'])*'(?=\s*(?:,|$))|[^,]+)", s[1:-1].strip())
+        return [unquoted(i) for i in items if i.strip()]
+    return unquoted(s)
 
 
 def parse_frontmatter(text):
@@ -108,16 +124,12 @@ def parse_frontmatter(text):
         kv = re.match(r"([A-Za-z_][\w-]*):(?:\s+(.*)|\s*)$", line)
         if kv:
             key, value = kv[1].lower(), (kv[2] or "").strip()
-            if value.startswith("[") and value.endswith("]") and not value.startswith("[["):
-                items = re.findall(r"\"[^\"]*\"|'[^']*'|[^,]+", value[1:-1])
-                meta[key] = [unquoted(i) for i in items if i.strip()]
-            else:
-                meta[key] = "" if re.fullmatch(r"[>|][+-]?", value) else unquoted(value)
+            meta[key] = "" if re.fullmatch(r"[>|][+-]?", value) else value
         elif key and re.match(r"\s*-\s+\S", line):
             meta[key] = as_list(meta[key]) + [unquoted(line.split("-", 1)[1])]
         elif key and line.strip() and isinstance(meta[key], str):
             meta[key] = f"{meta[key]} {line.strip()}".strip()
-    return meta, text[m.end():]
+    return {k: parse_value(v) if isinstance(v, str) else v for k, v in meta.items()}, text[m.end():]
 
 
 def raw_files():
@@ -139,7 +151,7 @@ def text_version(name):
 
 
 def link_key(target):
-    target = unquote(target).replace("\\", "/").split("#")[0].strip()
+    target = unicodedata.normalize("NFC", unquote(target)).replace("\\", "/").split("#")[0].strip()
     target = re.sub(r"^(\.?/)?(wiki/)?", "", target)
     return re.sub(r"\s+", "-", re.sub(r"\.md$", "", target).lower())
 
@@ -150,6 +162,7 @@ class Wiki:
         for path in sorted(WIKI.rglob("*.md")):
             pid = path.relative_to(WIKI).as_posix()[:-3]
             meta, body = parse_frontmatter(path.read_text("utf-8", errors="replace"))
+            body = CODE_OR_COMMENT.sub(lambda m: "" if m[0].startswith("<!--") else m[0], body)
             heading = re.search(r"^#\s+(.+?)\s*#*$", CODE.sub("", body), re.M)
             title = as_text(meta.get("title")) or (heading[1] if heading else "") \
                 or pid.rsplit("/", 1)[-1].replace("-", " ")
@@ -187,7 +200,7 @@ class Wiki:
             body = CODE.sub("", p.body)
             targets = {m[1] for m in WIKILINK.finditer(body)}
             targets |= {t for t in MDLINK.findall(body) if "://" not in t and "raw/" not in t}
-            targets |= {t.strip("[] ") for t in as_list(p.meta.get("related"))}
+            targets |= {t.strip("[] ").split("|")[0] for t in as_list(p.meta.get("related"))}
             for target in targets:
                 if link_key(target).startswith("../raw/") or not link_key(target):
                     continue
@@ -441,7 +454,7 @@ def make_renderer(w):
 
     # html=False: page text can come from untrusted sources, so tags are shown, not run.
     md = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
-    md.use(anchors_plugin, max_level=4).use(footnote_plugin)
+    md.use(anchors_plugin, max_level=4, slug_func=heading_slug).use(footnote_plugin)
     md.use(dollarmath_plugin, allow_space=False, allow_digits=False, double_inline=True)
 
     def wikilink(state, silent):
@@ -455,9 +468,16 @@ def make_renderer(w):
             token = state.push("wikilink", "", 0)
             token.content = (label or (page.title if page else target)).strip()
             anchor = target.split("#", 1)[1] if "#" in target else ""
-            token.meta = {"page": page, "anchor": re.sub(r"\s+", "-", anchor.strip().lower())}
+            token.meta = {"page": page, "anchor": heading_slug(anchor)}
         state.pos = m.end()
         return True
+
+    def safe_tag(state, silent):
+        m = SAFE_TAG.match(state.src, state.pos)
+        if m and not silent:
+            state.push("safe_tag", "", 0).content = re.sub(r"[\s/]+>$", ">", m[0].lower())
+        state.pos = m.end() if m else state.pos
+        return bool(m)
 
     def render_wikilink(self, tokens, i, options, env):
         page, text = tokens[i].meta["page"], html.escape(tokens[i].content)
@@ -480,10 +500,17 @@ def make_renderer(w):
         return plain_fence(tokens, i, options, env)
 
     md.inline.ruler.before("link", "wikilink", wikilink)
+    md.inline.ruler.before("link", "safe_tag", safe_tag)
     md.add_render_rule("wikilink", render_wikilink)
+    md.add_render_rule("safe_tag", lambda self, tokens, i, options, env: tokens[i].content)
     md.add_render_rule("link_open", render_link)
     md.add_render_rule("fence", render_fence)
     return md
+
+
+def heading_slug(text):
+    """Same rule GitHub uses for heading links."""
+    return re.sub(r"\s", "-", re.sub(r"[^\w\s-]", "", text.strip().lower()))
 
 
 def site_url(page):
@@ -499,6 +526,7 @@ def local_url(w, href, env):
     tail = f"#{anchor}" if anchor else ""
     if full.startswith("wiki/") and full.endswith(".md"):
         pid = full[5:-3]
+        pid = pid if pid in w.pages or pid in w.special else w.resolve(pid)
         page = w.pages.get(pid) or w.special.get(pid)
         return env["up"] + site_url(page) + tail if page else href
     if full.startswith("wiki/"):
@@ -523,8 +551,7 @@ def build_site(w):
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
 
     def body_html(page, up):
-        body = re.sub(r"\A(?:\s|<!--.*?-->)*#\s+[^\n]*\n?", "", page.body, count=1, flags=re.S)
-        body = re.sub(r"^<!--.*?-->\s*$", "", body, flags=re.S | re.M)
+        body = re.sub(r"\A\s*#\s+[^\n]*\n?", "", page.body)  # the title is shown already
         folder = page.id.rsplit("/", 1)[0] if "/" in page.id else ""
         return md.render(body, {"up": up, "dir": folder})
 

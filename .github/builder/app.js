@@ -46,7 +46,7 @@
   }
   input.onfocus = load;
   input.oninput = search;
-  input.onkeydown = (e) => { if (e.key === "Enter") results.querySelector("a")?.click(); };
+  input.onkeydown = (e) => { if (e.key === "Enter" && !results.hidden) results.querySelector("a")?.click(); };
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") results.hidden = true;
     if (e.key === "/" && !e.target.closest("input, textarea")) { e.preventDefault(); input.focus(); }

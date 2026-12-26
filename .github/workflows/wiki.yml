@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: wiki
+  group: wiki-${{ github.ref }} # other branches must not cancel a waiting build
   cancel-in-progress: false
 
 permissions:
