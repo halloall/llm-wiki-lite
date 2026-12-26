@@ -286,7 +286,9 @@
   run();
 
   const focus = () => {
-    const n = nodes.find((n) => n.id === decodeURIComponent(location.hash.slice(1)));
+    let id = location.hash.slice(1);
+    try { id = decodeURIComponent(id); } catch { return; } // damaged link
+    const n = nodes.find((n) => n.id === id);
     if (!n) return;
     while (heat > 0.02) step();
     fit(); auto = false;

@@ -25,6 +25,7 @@ If it can't turn on the website for you, choose **Settings > Pages > Source: Git
 - **Add a source:** send your agent a link or file, or upload files to `raw/` yourself and say "ingest the new sources".
 - **Ask:** "What does the wiki say about X?"
 - **Tidy up:** "Maintain the wiki."
+- **Update:** "Copy `.github/` and `AGENTS.md` from the latest halloall/llm-wiki-lite into this repo."
 
 ## How it works
 

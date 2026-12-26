@@ -636,12 +636,24 @@ def unconverted():
     return [f for f in raw_files() if Path(f).suffix.lower() in CONVERTIBLE and not text_version(f).exists()]
 
 
+def pdf_text(path):
+    """Plain text with page markers. MarkItDown's own PDF output breaks up the prose in papers."""
+    from pdfminer.high_level import extract_text
+    pages = extract_text(path).rstrip("\f").split("\f")
+    if not any(page.strip() for page in pages):
+        return ""
+    text = "\n\n".join(f"<!-- page {i} -->\n\n{page.strip()}" for i, page in enumerate(pages, 1))
+    return re.sub("[\ufb00-\ufb06]", lambda m: unicodedata.normalize("NFKC", m[0]), text)  # ligatures
+
+
 def convert():
     from markitdown import MarkItDown
     converter = MarkItDown(enable_plugins=False)
     for f in unconverted():
         try:
-            text = converter.convert_local(str(RAW / f)).text_content.strip()
+            path = str(RAW / f)
+            text = pdf_text(path) if f.lower().endswith(".pdf") else converter.convert_local(path).text_content
+            text = text.strip()
         except Exception as e:  # one bad file must not stop the rest
             print(f"::warning::Could not convert raw/{f}: {type(e).__name__}")
             text = ""

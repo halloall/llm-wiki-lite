@@ -13,7 +13,7 @@ You maintain this wiki. The user picks sources and asks questions. You read, wri
 | `wiki/index.md` | Every page with its summary | Actions |
 | `wiki/todo.md` | Sources to ingest, problems to fix | Actions |
 
-There is nothing to install or run. Always `git pull` before you start and before you push, because Actions commits too. Never edit `index.md` or `todo.md`.
+There is nothing to install or run. Actions commits too, so run `git pull --rebase` before you start, and again after you commit, just before you push. Never edit `index.md` or `todo.md`.
 
 ## First run
 
@@ -26,7 +26,7 @@ Do this only if `purpose.md` says "Not set up yet".
 
 ## Ingest a source
 
-1. Put it in `raw/`, unless it is already there. Save web pages as Markdown with the URL at the top. For PDF, Office or EPUB files, read the file directly, or push it and read the text version Actions adds.
+1. Put it in `raw/`, unless it is already there. Save web pages as Markdown with the URL at the top. For PDF, Office or EPUB files, read the file directly, or push it and read the text version Actions adds. Text versions can garble tables and formulas, so check those in the original.
 2. Read `purpose.md` and `wiki/index.md`, then the whole source, then the existing pages it affects.
 3. Write one page in `wiki/sources/`: what it claims, the evidence, and the limits.
 4. Create or update pages for the ideas and things that matter to the purpose. Prefer improving an existing page to adding a new one. Skip passing mentions.
