@@ -5,7 +5,7 @@ sources: [example-llm-wiki-app.md]
 tags: [graph]
 ---
 
-The relevance of two pages adds up four signals:
+In the [[llm-wiki-app|LLM Wiki app]], the relevance of two pages adds up four signals:
 
 | Signal | Weight |
 |---|---|

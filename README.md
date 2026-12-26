@@ -13,7 +13,7 @@ There is nothing to install, no server, and no API key to set up.
 
    > Set up my wiki: https://github.com/YOU/YOUR-WIKI. Follow AGENTS.md.
 
-The agent asks what the wiki is about and does the rest. It needs permission to push to the repo, as Claude Code, Codex and similar agents can have.
+The agent asks what the wiki is for and whether you want a website, then does the rest. It needs permission to push to the repo, as Claude Code, Codex and similar agents can have.
 
 If it can't turn on the website for you, choose **Settings > Pages > Source: GitHub Actions**, then run the **Wiki** workflow from the Actions tab.
 
@@ -25,7 +25,10 @@ If it can't turn on the website for you, choose **Settings > Pages > Source: Git
 - **Add a source:** send your agent a link or file, or upload files to `raw/` yourself and say "ingest the new sources".
 - **Ask:** "What does the wiki say about X?"
 - **Tidy up:** "Maintain the wiki."
-- **Update:** "Copy `.github/` and `AGENTS.md` from the latest halloall/llm-wiki-lite into this repo."
+- **Set rules:** "Always write short pages." Your agent keeps your rules in `purpose.md`.
+- **Update:** "Replace `.github/` and `AGENTS.md` with the latest from github.com/halloall/llm-wiki-lite."
+
+If your agent opens a pull request, merge it. The index and website update after the merge.
 
 ## How it works
 
@@ -36,7 +39,7 @@ If it can't turn on the website for you, choose **Settings > Pages > Source: Git
 | Answers questions | Lists waiting sources, broken links and gaps in the [to-do list](wiki/todo.md) |
 | Works through the to-do list | Builds the graph and website |
 
-Your content is plain Markdown in `raw/` and `wiki/`. The instructions are in [AGENTS.md](AGENTS.md), and you can edit them to suit your topic. The machinery is in `.github/`.
+Your content is plain Markdown in `raw/` and `wiki/`. Your agent follows [AGENTS.md](AGENTS.md). Put your own rules in [purpose.md](purpose.md) instead, because updates replace `AGENTS.md`. The machinery is in `.github/`.
 
 ## Credits
 

@@ -1,6 +1,6 @@
 ---
 title: LLM Wiki README
-summary: Describes the desktop app: two-step ingest, relevance scoring, clusters and graph insights.
+summary: "Describes the desktop app: two-step ingest, relevance scoring, clusters and graph insights."
 sources: [example-llm-wiki-app.md]
 tags: [source]
 ---

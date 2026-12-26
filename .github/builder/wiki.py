@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """LLM Wiki Lite builder. Runs in GitHub Actions; see .github/workflows/wiki.yml.
 
+  wiki.py check           print the to-do list for the files as they are now; changes nothing
   wiki.py needs-convert   exit 0 if raw/ has documents without a text version
   wiki.py convert         write a text version next to each document (needs markitdown)
   wiki.py index           write wiki/index.md and wiki/todo.md (standard library only)
@@ -53,6 +54,7 @@ AFFINITY = {
 
 WIKILINK = re.compile(r"\[\[([^\[\]|\\\n]+?)(?:\\?\|([^\[\]\n]+?))?\]\]")  # \| is needed in tables
 MDLINK = re.compile(r"(?<!!)\[[^\]\n]*\]\(<?([^)\s>]+\.md)(?:#[^)\s>]*)?>?\)")
+FILELINK = re.compile(r"\]\(<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")
 CODE = re.compile(
     r"^[ \t>]*(?:[-*+] +|\d+[.)] +)?(`{3,}|~{3,})[^\n]*\n.*?(?:^[ \t>]*\1[`~]*[ \t]*$|\Z)"  # fenced block
     r"|(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)\2(?!`)",  # inline code
@@ -98,6 +100,11 @@ def as_list(value):
     return value if isinstance(value, list) else [value] if value else []
 
 
+def listed(value):
+    """Like as_list, but also accepts "a, b" written without brackets."""
+    return re.split(r",\s+", value) if isinstance(value, str) and value else as_list(value)
+
+
 def unquoted(s):
     s = s.strip()
     if len(s) < 2 or s[0] != s[-1] or s[0] not in "\"'":
@@ -129,6 +136,8 @@ def parse_frontmatter(text):
             meta[key] = as_list(meta[key]) + [unquoted(line.split("-", 1)[1])]
         elif key and line.strip() and isinstance(meta[key], str):
             meta[key] = f"{meta[key]} {line.strip()}".strip()
+    if any(re.match(r"\w+:\s+[^\s\"'\[>|].*(:\s| #)", line) for line in m[1].split("\n")):
+        meta["_needs_quotes"] = "yes"
     return {k: parse_value(v) if isinstance(v, str) else v for k, v in meta.items()}, text[m.end():]
 
 
@@ -192,6 +201,7 @@ class Wiki:
         self.duplicates = [ids for ids in by_slug.values() if len(ids) > 1]
 
     def _resolve_links(self):
+        self.lost_files = []  # (page, link to a file that does not exist)
         self.missing = defaultdict(set)  # target -> pages that link to it
         self.inbound = defaultdict(set)
         for p in [*self.pages.values(), self.special.get("overview")]:
@@ -210,6 +220,12 @@ class Wiki:
                 elif found != p.id and found in self.pages:
                     p.links.add(found)
                     self.inbound[found].add(p.id)
+            folder = (WIKI / p.id).parent
+            for target in FILELINK.findall(body):
+                path = unquote(target.split("#")[0])
+                if path and not re.match(r"[a-z][a-z0-9+.-]*:|//", path, re.I) \
+                        and not (path.endswith(".md") and "raw/" not in path) and not (folder / path).exists():
+                    self.lost_files.append((p.id, target))
         self.near = {pid: set() for pid in self.pages}
         for p in self.pages.values():
             for q in p.links:
@@ -223,7 +239,7 @@ class Wiki:
             by_name[f.rsplit("/", 1)[-1]].append(f)
         self.lost_sources, used = [], set()
         for p in self.pages.values():
-            for entry in as_list(p.meta.get("sources")):
+            for entry in listed(p.meta.get("sources")):
                 entry = entry.strip("[] ")
                 if re.match(r"https?://", entry):
                     p.cites.append((entry, None, entry))
@@ -373,7 +389,14 @@ def render_todo(w):
         hint = f" Did you mean `[[{names[near[0]]}]]`?" if near else ""
         fix.append(f"- No page named `{target}`, linked from {some(users)}.{hint}")
     fix += [f"- Same file name used twice: {some(ids)}. Merge or rename." for ids in w.duplicates]
-    fix += [f"- {link(pid)} cites `{s}`, which is not in `raw/`." for pid, s in w.lost_sources]
+    lost = defaultdict(set)
+    for pid, source in w.lost_sources:
+        lost[source].add(pid)
+    fix += [f"- `{source}` is not in `raw/`, but is cited by {some(ids)}." for source, ids in sorted(lost.items())]
+    fix += [f"- {link(pid)} links to the file `{f}`, which does not exist." for pid, f in w.lost_files]
+    unquoted_colon = [p.id for p in w.pages.values() if p.meta.get("_needs_quotes")]
+    if unquoted_colon:
+        fix.append(f"- Put quotes around header values that contain a colon or #: {some(unquoted_colon)}.")
     for key in ("title", "summary", "sources"):
         without = [p.id for p in w.pages.values()
                    if not p.meta.get(key) and not (key == "sources" and p.folder == "queries")]
@@ -388,15 +411,12 @@ def render_todo(w):
 
     ideas = []
     linked = set(w.edges)
-    apart = sorted((-s, a, b) for (a, b), s in w.score.items() if (a, b) not in linked and s >= 7)
+    apart = sorted((-s, a, b) for (a, b), s in w.score.items() if (a, b) not in linked and s >= 8
+                   and "sources" not in (w.pages[a].folder, w.pages[b].folder))
     ideas += [f"- Closely related but not linked: {link(a)} and {link(b)}." for _, a, b in apart[:5]]
     for c in w.clusters:
         if len(c["top"]) >= 4 and c["mean_degree"] < 2:
             ideas.append(f"- Loosely connected group, may need more links or sources: {some(c['top'], 4)}.")
-    for score, a, b in surprising(w)[:3]:
-        ideas.append(f"- Unexpected link between two topics, worth a closer look: {link(a)} and {link(b)}.")
-    for pid, n in bridges(w)[:3]:
-        ideas.append(f"- {link(pid)} connects {n} topics. Keep it thorough.")
 
     for name, lines in (("Sources to ingest", ingest), ("Fix", fix), ("Ideas (optional)", ideas)):
         if lines:
@@ -582,8 +602,17 @@ def build_site(w):
     write("index.html", overview.title,
           (graph.format("") if w.edges else "") + f"<h1>{esc(overview.title)}</h1>" + body_html(overview, ""),
           here="index.html")
+    a_tag = lambda pid: f'<a href="{w.pages[pid].url}">{esc(w.pages[pid].title)}</a>'
+    insights = ""
+    if found := surprising(w)[:5]:
+        insights += "<h2>Unexpected links between topics</h2><ul>" + "".join(
+            f"<li>{a_tag(a)} and {a_tag(b)}</li>" for _, a, b in found) + "</ul>"
+    if found := bridges(w)[:5]:
+        insights += "<h2>Pages that connect several topics</h2><ul>" + "".join(
+            f"<li>{a_tag(pid)} ({n} topics)</li>" for pid, n in found) + "</ul>"
     write("graph.html", "Graph", "<h1>Graph</h1>" + (
-        graph.format(" full") if w.pages else "<p>The graph appears once the wiki has pages.</p>"), here="graph.html")
+        graph.format(" full") + insights if w.pages else "<p>The graph appears once the wiki has pages.</p>"),
+        here="graph.html")
     for pid, empty in (("todo", "Nothing to do."), ("log", "Nothing logged yet.")):
         page = w.special.get(pid) or Page(pid, pid.capitalize(), empty, {})
         write(f"{pid}.html", page.title, f"<h1>{esc(page.title)}</h1>" + body_html(page, ""), here=f"{pid}.html")
@@ -595,7 +624,7 @@ def build_site(w):
         write(home, name, f'<h1>{esc(name)}</h1><dl class="listing">{rows}</dl>', here=home)
         for p in pages:
             up = "../" * p.url.count("/")
-            tags = "".join(f"<li>{esc(t)}</li>" for t in as_list(p.meta.get("tags")))
+            tags = "".join(f"<li>{esc(t)}</li>" for t in listed(p.meta.get("tags")))
             aside = []
             if p.cites:
                 aside.append("<h2>Sources</h2><ul>" + "".join(
@@ -624,7 +653,7 @@ def build_site(w):
         "folders": [f for f, _ in folders],
     }
     search = [{"title": p.title, "url": p.url, "folder": p.folder, "summary": p.summary,
-               "tags": " ".join(as_list(p.meta.get("tags"))), "text": re.sub(r"\s+", " ", p.body)}
+               "tags": " ".join(listed(p.meta.get("tags"))), "text": re.sub(r"\s+", " ", p.body)}
               for p in w.pages.values()]
     for name, value in (("graph.json", data), ("search.json", search)):
         (OUT / name).write_text(json.dumps(value, ensure_ascii=False, separators=(",", ":")), "utf-8")
@@ -665,10 +694,13 @@ def convert():
 
 def main():
     command = sys.argv[1] if len(sys.argv) == 2 else ""
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows terminals may default to something else
     if command == "needs-convert":
         sys.exit(0 if unconverted() else 1)
     elif command == "convert":
         convert()
+    elif command == "check":
+        print(render_todo(Wiki()).replace(GENERATED, ""))
     elif command == "index":
         w = Wiki()
         (WIKI / "index.md").write_text(render_index(w), "utf-8")
