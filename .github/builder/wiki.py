@@ -2,6 +2,8 @@
 """LLM Wiki Lite builder. Runs in GitHub Actions; see .github/workflows/wiki.yml.
 
   wiki.py check           print the to-do list for the files as they are now; exit 1 if there is something to fix
+  wiki.py search WORDS    list the pages that match best, and pages linked to them; changes nothing
+                          --tag NAME keeps only pages with that tag, and lists them all if there are no words
   wiki.py needs-convert   print the packages "convert" needs; exit 1 if every document has a text version
   wiki.py convert         write a text version next to each document
   wiki.py index           write wiki/index.md and wiki/todo.md (standard library only)
@@ -12,6 +14,7 @@ Copyright (C) 2026 LLM Wiki Lite contributors. GPL-3.0-or-later.
 The relevance weights, cluster metrics and graph insights are ported to Python from
 LLM Wiki, Copyright (C) 2024-2026 Yong Su, https://github.com/nashsu/llm_wiki
 """
+import argparse
 import difflib
 import heapq
 import html
@@ -481,6 +484,86 @@ def render_todo(w):
     return "\n".join(out) + "\n"
 
 
+# ---------------------------------------------------------------- search
+
+CJK = "\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+MAX_HITS, MAX_LINKED = 10, 5
+FILLER = set("a an and are be been by did do does for from had has have how in is it its of on or that the these this "
+             "those to was were what when where which who why with".split())  # skipped, unless there is nothing else
+
+
+def folded(text):
+    return unicodedata.normalize("NFKC", text).lower()
+
+
+def tag_key(tag):
+    return re.sub(r"\s+", "-", folded(tag).strip().lstrip("#"))
+
+
+def word_patterns(query):
+    """One regex per word: the start of a word, or a pair of characters in Chinese, Japanese and Korean."""
+    words = re.findall(rf"([{CJK}]+)|([^\W{CJK}]+)", folded(query))
+    found = {}  # a dict keeps the order and drops repeats
+    for cjk, word in [pair for pair in words if pair[1] not in FILLER] or words:
+        for i in range(max(len(cjk) - 1, 1) if cjk else 0):
+            found[re.escape(cjk[i:i + 2])] = True
+        if word:
+            stem = word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith("ss") else word
+            found[rf"(?<![^\W{CJK}]){re.escape(stem)}"] = True
+    return [re.compile(pattern) for pattern in found]
+
+
+def find_pages(w, query, tags=()):
+    """(pages that match, best first; pages linked to the best ones). Without a query, all pages with the tags."""
+    tags = {tag_key(t) for t in tags}
+    pages = [p for _, group in w.folders() for p in group
+             if tags <= {tag_key(t) for t in listed(p.meta.get("tags"))}]
+    if not query:
+        return pages, []
+    points = {p.id: 0 for p in pages}
+    texts = {p.id: [folded(t) for t in (f"{p.title} {p.slug}", " ".join(listed(p.meta.get("tags"))), p.summary, p.body)]
+             for p in pages}
+    for word in word_patterns(query):
+        hits = {}
+        for pid, (title, tag, summary, body) in texts.items():
+            # The same weights as the website's search in app.js.
+            hits[pid] = (10 * bool(word.search(title)) + 5 * bool(word.search(tag)) + 3 * bool(word.search(summary))
+                         + min(len(word.findall(body)), 5))
+        n = sum(map(bool, hits.values()))
+        rarity = math.log(1 + (len(pages) - n + 0.5) / (n + 0.5))  # words that are on every page say little
+        for pid, hit in hits.items():
+            points[pid] += hit * rarity
+    best = sorted((p for p in pages if points[p.id]), key=lambda p: -points[p.id])[:MAX_HITS]
+    shown, linked = {p.id for p in best}, Counter()
+    for rank, p in enumerate(best[:5], 1):
+        for pid in w.near[p.id]:
+            if pid in points and pid not in shown:
+                linked[pid] += w.score[tuple(sorted((p.id, pid)))] / rank
+    return best, [w.pages[pid] for pid, _ in linked.most_common(MAX_LINKED)]
+
+
+def search(args):
+    parser = argparse.ArgumentParser(prog="wiki.py search")
+    parser.add_argument("words", nargs="*")
+    parser.add_argument("--tag", action="append", default=[], help="only pages with this tag; repeat to require several")
+    options = parser.parse_intermixed_args(args)
+    query = " ".join(options.words).strip()
+    if not query and not options.tag:
+        parser.error("give some words, a --tag, or both")
+    w = Wiki()
+    used = {tag_key(t) for p in w.pages.values() for t in listed(p.meta.get("tags"))}
+    unknown = [t for t in options.tag if tag_key(t) not in used]
+    if unknown:
+        sys.exit(f"No page has the tag {', '.join(unknown)}. Tags in use: {', '.join(sorted(used)) or 'none'}.")
+    line = lambda p: f"- wiki/{p.id}.md ({p.title})" + (f": {p.summary}" if p.summary else "")
+    best, linked = find_pages(w, query, options.tag)
+    print("\n".join(map(line, best)) or "No pages match. Try other words, or read wiki/index.md.")
+    if linked:
+        print("\nLinked to the best matches:\n" + "\n".join(map(line, linked)))
+
+
+# ---------------------------------------------------------------- graph insights
+
 def surprising(w):
     """Links that cross clusters, folders, or join a quiet page to a hub."""
     degree = {pid: len(near) for pid, near in w.near.items()}
@@ -795,7 +878,9 @@ def convert():
 def main():
     command = " ".join(sys.argv[1:])
     sys.stdout.reconfigure(encoding="utf-8")  # Windows terminals may default to something else
-    if command == "needs-convert":
+    if sys.argv[1:2] == ["search"]:
+        search(sys.argv[2:])
+    elif command == "needs-convert":
         needs_convert()
     elif command == "convert":
         convert()
