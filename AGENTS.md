@@ -18,7 +18,7 @@ After each push to the default branch, GitHub Actions updates those two files, a
 
 ## Ingest a source
 
-1. Put it in `raw/` if it isn't there. Save a web page as Markdown, with its URL on the first line. If you can't open a link, ask the user to upload the page. If the repo is public, don't add private or copyrighted files. List the URL under `sources` instead, or ask the user.
+1. Put it in `raw/` if it isn't there. If `raw/` has a subfolder for its field, such as `raw/finance/`, use that. Save a web page as Markdown, with its URL on the first line. If you can't open a link, ask the user to upload the page. If the repo is public, don't add private or copyrighted files. List the URL under `sources` instead, or ask the user.
 2. Read the whole source. If you can't read a PDF, Office or EPUB file, push it, wait about a minute, pull, and read its text version. Check tables and formulas against the original, because they are often garbled. If you can't, leave them out and say so on the page.
 3. Read `wiki/index.md`, or search if it is long (see "Answer a question"). Then read the pages this source affects.
 4. Write its page in `wiki/sources/`: what it claims, the evidence, and the limits.
@@ -53,8 +53,8 @@ Text with links to other pages, such as [[vector-search]] or [[vector-search|sea
 
 - **Folder:** the page type. Use `concepts/` (ideas, methods), `entities/` (people, organizations, products, datasets), `sources/`, `comparisons/`, `synthesis/` (conclusions across sources) and `queries/` (open questions). Add others if the topic needs them, such as `characters/`.
 - **File name:** unique, short, lowercase, with hyphens. Keep Chinese, Japanese or Korean names in their own script.
-- **Sources:** file names from `raw/`, or URLs.
-- **Tags:** reuse existing ones. If the wiki covers separate fields, tag every page with its field.
+- **Sources:** file names from `raw/`, or URLs. If two subfolders have a file with the same name, include the folder: `finance/report.pdf`.
+- **Tags:** reuse existing ones. If the wiki covers separate fields, tag every page with its field. For a source in a subfolder of `raw/`, that is the folder name, unless the content clearly belongs elsewhere.
 - **One subject per page:** if a term has two meanings, write two pages with distinct names, such as `pipeline-sales` and `pipeline-data`. Never move a claim from one subject to another because they share a term.
 - **Links:** link the first mention of another page. `[[file-name]]` shows that page's title. Inside a table, write `[[file-name\|text]]`.
 - **Content:** say only what the sources support, and mark your own inferences. Copy tables, code and formulas exactly. `$math$`, `$$math$$` and `mermaid` code blocks work. Put images in `wiki/media/`.
