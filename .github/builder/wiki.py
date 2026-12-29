@@ -301,8 +301,8 @@ class Wiki:
                 name = re.sub(r"^(\.\./)*(raw/)?", "", entry)
                 options = [name, name[:-3]] if name.endswith(".md") else [name]
                 hits = [o for o in options if o in files]
-                if not hits:
-                    named = [by_name.get(o.rsplit("/", 1)[-1], []) for o in options]
+                if not hits and "/" not in name:  # a wrong folder must not match a same-named file elsewhere
+                    named = [by_name.get(o, []) for o in options]
                     hits = [n[0] for n in named if len(n) == 1]
                 if hits:
                     used.add(hits[0])
